@@ -3,7 +3,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import torch
-from spherinator.data import AbsMaxNormalize, DataModule, MinMaxNormalize
+from spherinator.data import AbsMaxNormalize, ConcatChannels, DataModule, MinMaxNormalize
 
 
 def _data_module(path, transform, batch_size=2):
@@ -55,3 +55,21 @@ def test_normalization_of_constant_sample_is_finite(tmp_path, transform):
     batch = next(iter(data.train_dataloader()))
 
     assert torch.isfinite(batch).all()
+
+
+@pytest.mark.parametrize("as_dict", [False, True], ids=["list", "dict"])
+def test_concat_channels(as_dict):
+    rgb = torch.rand(3, 8, 6)
+    gray = torch.rand(1, 8, 6)
+    sample = {"rgb": rgb, "gray": gray} if as_dict else [rgb, gray]
+
+    result = ConcatChannels()(sample)
+
+    assert result.shape == (4, 8, 6)
+    torch.testing.assert_close(result[:3], rgb)
+    torch.testing.assert_close(result[3:], gray)
+
+
+def test_concat_channels_rejects_empty_sample():
+    with pytest.raises(ValueError):
+        ConcatChannels()([])

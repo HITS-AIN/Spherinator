@@ -115,12 +115,23 @@ class Column:
 
 
 class TransformedDataset(Dataset):
-    """A PyTorch Dataset wrapper that applies column transformations."""
+    """A PyTorch Dataset wrapper that applies column transformations.
 
-    def __init__(self, dataset, columns: list[Column], return_dict: bool):
+    If ``sample_transform`` is given, it receives the transformed columns of a sample (a list, or a
+    dict if ``return_dict`` is set) and its result is returned as the sample.
+    """
+
+    def __init__(
+        self,
+        dataset,
+        columns: list[Column],
+        return_dict: bool,
+        sample_transform: Callable[[Any], Any] | None = None,
+    ):
         self.dataset = dataset
         self.columns = columns
         self.return_dict = return_dict
+        self.sample_transform = sample_transform
 
     def __len__(self):
         return len(self.dataset)
@@ -139,6 +150,9 @@ class TransformedDataset(Dataset):
                     transformed_sample[column.name] = transformed_column
                 else:
                     transformed_sample.append(transformed_column)
+
+        if self.sample_transform is not None:
+            return self.sample_transform(transformed_sample)
 
         # If not returning dict and only one column, return the single value
         if not self.return_dict and len(transformed_sample) == 1:
@@ -164,6 +178,10 @@ class DataModule(LightningDataModule):
             and how to transform them. Defaults to a single column named "data" with no transformation.
         return_dict (bool, optional): Whether to return samples as dictionaries (with column names
             as keys) or as tensors/lists. Defaults to False.
+        sample_transform (Callable, optional): Transformation applied to the whole sample after the
+            column transforms. It receives the list of column values (a dict if ``return_dict`` is
+            set) and its result becomes the sample, e.g. ``ConcatChannels`` to stack several image
+            columns into one multi-channel image. Defaults to None.
         validation_size (float, optional): Proportion of the dataset to use for validation. Defaults
             to 0.2 (20%).
         test_size (float, optional): Proportion of the validation set to use for testing (if
@@ -180,6 +198,7 @@ class DataModule(LightningDataModule):
         path: str,
         columns: list[dict[str, Any] | str] | None = None,
         return_dict: bool = False,
+        sample_transform: Callable[[Any], Any] | None = None,
         validation_size: float = 0.2,
         test_size: float = 0.5,
         in_gpu_memory: bool = False,
@@ -202,6 +221,7 @@ class DataModule(LightningDataModule):
         self.path: str = path
         self.columns: list[Column] = columns
         self.return_dict: bool = return_dict
+        self.sample_transform: Callable[[Any], Any] | None = sample_transform
         self.validation_size: float = validation_size
         self.test_size: float = test_size
         self._train_ds: TransformedDataset | None = None
@@ -271,6 +291,14 @@ class DataModule(LightningDataModule):
         schema = self._local_schema()
         return (schema.metadata or {}) if schema is not None else {}
 
+    def _transformed(self, dataset) -> TransformedDataset:
+        return TransformedDataset(
+            dataset,
+            self.columns,
+            return_dict=self.return_dict,
+            sample_transform=self.sample_transform,
+        )
+
     def prepare_data(self):
         self._load_dataset()
 
@@ -315,20 +343,12 @@ class DataModule(LightningDataModule):
 
         # Assign train/val datasets for use in dataloaders
         if stage == "fit" or stage is None:
-            self._train_ds = TransformedDataset(
-                train_ds,
-                self.columns,
-                return_dict=self.return_dict,
-            )
-            self._val_ds = (
-                TransformedDataset(val_ds, self.columns, return_dict=self.return_dict) if val_ds is not None else None
-            )
+            self._train_ds = self._transformed(train_ds)
+            self._val_ds = self._transformed(val_ds) if val_ds is not None else None
 
         # Assign train/val datasets for use in dataloaders
         if stage == "test" or stage is None:
-            self._test_ds = (
-                TransformedDataset(test_ds, self.columns, return_dict=self.return_dict) if test_ds is not None else None
-            )
+            self._test_ds = self._transformed(test_ds) if test_ds is not None else None
 
     def train_dataloader(self):
         if self._train_ds is None:
