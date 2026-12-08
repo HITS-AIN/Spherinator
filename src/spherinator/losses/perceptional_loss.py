@@ -28,13 +28,16 @@ class PerceptualLoss(nn.Module):
         self.register_buffer("std", torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1), persistent=False)
 
     def forward(self, x, target):
-        # Expand 1-channel tensors to 3 channels (by repeating the channel)
-        # before passing them through the VGG16 blocks, without copying data (expand is a view).
-        if x.ndim != 4 or target.shape != x.shape or x.shape[1] not in (1, 3):
-            raise ValueError("x and target must have matching NCHW shapes with 1 or 3 channels")
-        if x.shape[1] == 1:
-            x = x.expand(-1, 3, -1, -1)
-            target = target.expand(-1, 3, -1, -1)
+        if x.ndim != 4 or target.shape != x.shape or x.shape[1] < 1:
+            raise ValueError("x and target must have matching NCHW shapes with at least 1 channel")
+        batch, channels, height, width = x.shape
+        if channels != 3:
+            # Treat every channel as a grayscale image: fold the channels into the batch and
+            # expand each one to the 3 channels VGG16 expects (expand is a view, no copy).
+            # All channels have the same size, so the mean MSE over the folded batch is the
+            # mean of the per-channel losses. A 1-channel input is the special case batch * 1.
+            x = x.reshape(batch * channels, 1, height, width).expand(-1, 3, -1, -1)
+            target = target.reshape(batch * channels, 1, height, width).expand(-1, 3, -1, -1)
         x = (x - self.mean) / self.std
         target = (target - self.mean) / self.std
         loss = 0.0

@@ -239,6 +239,44 @@ encoder:
 | `model_name` | HuggingFace model identifier; must be a ViT variant |
 | `output_dim` | Output projection size; if `null`, uses the model's hidden size |
 | `freeze` | If `True`, the ViT backbone weights are frozen |
+| `in_channels` | Number of input image channels (default: `3`); see [Input channels](#input-channels) |
+
+
+### HuggingFaceResNetEncoder
+
+Wraps any HuggingFace ResNet. The pooled output of the last stage is optionally projected to
+`output_dim` via a linear layer.
+
+```yaml
+encoder:
+  class_path: spherinator.models.HuggingFaceResNetEncoder
+  init_args:
+    model_name: microsoft/resnet-18
+    output_dim: 256
+    in_channels: 1
+```
+
+| Argument | Description |
+|----------|-------------|
+| `model_name` | HuggingFace model identifier; must be a ResNet variant |
+| `output_dim` | Output projection size; if `null`, uses the model's hidden size |
+| `freeze` | If `True`, the ResNet backbone weights are frozen |
+| `in_channels` | Number of input image channels (default: `3`); see [Input channels](#input-channels) |
+
+
+### Input channels
+
+The pretrained HuggingFace models expect RGB images. With `in_channels` set to another value, the
+first convolution (ResNet stem or ViT patch embedding) is rebuilt from the pretrained weights
+instead of being trained from scratch:
+
+- `in_channels: 1`: the RGB weights are summed, so a grayscale image produces the same
+  activations as the same image repeated to three channels.
+- any other value: the RGB weights are repeated across the channels and scaled by
+  `3 / in_channels`, keeping the activation magnitude of the pretrained model.
+
+The decoder must produce the same number of channels, e.g. `output_dim: [1, 128, 128]` for
+`UpsamplingDecoder2D`. `PerceptualLoss` accepts any channel count.
 
 
 ## Decoder architectures
@@ -328,8 +366,11 @@ perceptually more faithful image reconstructions. A frozen VGG-16 backbone is us
 feature extractor; the loss is the mean squared error between the activations of the chosen
 intermediate layers for the reconstruction and the target.
 
-Single-channel (grayscale) inputs are automatically broadcast to three channels. Inputs are
-expected in `[0, 1]` and are normalized with the ImageNet statistics used to train VGG-16.
+Three-channel inputs are treated as RGB. Inputs with any other number of channels are compared
+channel by channel: each channel is broadcast to three channels as a grayscale image, and the
+loss is the mean over the channels (all channels pass VGG-16 together as one larger batch, so
+memory grows with the channel count). Inputs are expected in `[0, 1]` and are normalized with the
+ImageNet statistics used to train VGG-16.
 
 ```yaml
 reconstruction_loss:
