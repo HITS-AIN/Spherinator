@@ -94,6 +94,7 @@ data:
 | `path` | A Parquet file, a directory of Parquet files, a glob pattern (e.g. `data/*.parquet`), or a Hugging Face Hub dataset name |
 | `columns` | List of columns to load; each entry may carry a `transform` |
 | `return_dict` | If `True`, batches are dicts keyed by column name; defaults to `False`, returning the first column tensor directly |
+| `sample_transform` | Optional callable applied to the whole sample after the column transforms; see [Stacking columns](#stacking-columns) |
 | `batch_size` | Number of samples per mini-batch |
 | `shuffle` | Shuffle the dataset each epoch |
 | `num_workers` | Number of parallel data-loading workers |
@@ -116,6 +117,30 @@ provides `spherinator.data.MinMaxNormalize` (scale each sample to [0, 1]) and
         transform:
           class_path: spherinator.data.MinMaxNormalize
 ```
+
+### Stacking columns
+
+With several columns, a sample is a list of the column values (a dict with `return_dict: True`).
+A `sample_transform` receives this list after the column transforms and returns the sample the model
+gets. `spherinator.data.ConcatChannels` concatenates the columns along the channel axis, so images
+of the same object stored in separate columns become one multi-channel image. The channel order
+follows the order of the columns:
+
+```yaml
+data:
+  class_path: spherinator.data.DataModule
+  init_args:
+    path: bernddoser/IllustrisTNG_pynbody_render
+    columns:
+      - name: star_plot_faceon   # RGB    -> channels 0-2
+      - name: gas_plot_faceon    # gray   -> channel 3
+    sample_transform:
+      class_path: spherinator.data.ConcatChannels
+```
+
+All columns must have the same height and width; resize them with a column `transform` if needed.
+Without a `sample_transform`, a list of exactly two columns is read by the models as
+`(augmented, original)`: the first column is the input and the second the reconstruction target.
 
 ## Model architecture
 
@@ -357,7 +382,7 @@ Mirror of `ConvolutionalDecoder2D` for 1D outputs using `ConsecutiveConvTranspos
 ## Loss functions
 
 The `reconstruction_loss` field of any model accepts any `nn.Module`. Spherinator ships
-two purpose-built losses in addition to the standard PyTorch losses.
+three purpose-built losses in addition to the standard PyTorch losses.
 
 ### PerceptualLoss
 
@@ -412,6 +437,38 @@ reconstruction_loss:
 |----------|-------------|
 | `losses` | List of `nn.Module` loss instances |
 | `factors` | Scalar weight for each corresponding loss (must be the same length as `losses`) |
+
+### ChannelSelectLoss
+
+`spherinator.losses.ChannelSelectLoss` applies a loss to selected channels only. Inside a
+`CombinedLoss`, it gives the parts of a stacked multi-channel image (see
+[Stacking columns](#stacking-columns)) their own loss and weight. For an RGB image stacked with a
+grayscale image, the RGB channels keep the RGB path of `PerceptualLoss` (instead of being compared
+channel by channel as grayscale images), and the weight of the grayscale channel can be tuned:
+
+```yaml
+reconstruction_loss:
+  class_path: spherinator.losses.CombinedLoss
+  init_args:
+    losses:
+      - class_path: spherinator.losses.ChannelSelectLoss  # RGB
+        init_args:
+          loss:
+            class_path: spherinator.losses.PerceptualLoss
+          channels: [0, 1, 2]
+      - class_path: spherinator.losses.ChannelSelectLoss  # grayscale
+        init_args:
+          loss:
+            class_path: spherinator.losses.PerceptualLoss
+          channels: [3]
+      - class_path: torch.nn.L1Loss
+    factors: [1.0, 1.0, 0.1]
+```
+
+| Argument | Description |
+|----------|-------------|
+| `loss` | Loss applied to `x[:, channels]` and `target[:, channels]` |
+| `channels` | Indices of the selected channels, in the order passed to `loss` |
 
 
 ## Optimizer
@@ -477,6 +534,16 @@ trainer:
         samples: 6
 ```
 
+| Argument | Description |
+|----------|-------------|
+| `samples` | Number of samples, or list of sample indices, to log (default: `6`) |
+| `channel_groups` | Channels shown together as one image: 3 channels (RGB) or 1 channel (grayscale) |
+
+Each channel group gets its own rows of originals, augmented inputs and reconstructions, e.g.
+`channel_groups: [[0, 1, 2], [3]]` for an RGB image stacked with a grayscale one. By default, images
+with 1 or 3 channels are shown as one image and images with any other channel count channel by
+channel in grayscale.
+
 ### KL annealing
 
 `spherinator.callbacks.KLAnnealing` gradually ramps the KL-divergence weight `beta` of a
@@ -536,6 +603,23 @@ trainer:
 spherinator fit \
   -c experiments/illustris.yaml
 ```
+
+### Star and gas renders trained together
+
+`experiments/illustris_star_gas.yaml` trains on the face-on star (RGB) and gas (grayscale) renders
+of IllustrisTNG galaxies (`bernddoser/IllustrisTNG_pynbody_render`). Both columns are resized to
+128×128 and stacked by `ConcatChannels` into one 4-channel image, so one sphere embedding is learned
+from both renders. The encoder uses `in_channels: 4`, the decoder outputs `[4, 128, 128]`,
+`ChannelSelectLoss` gives stars and gas their own perceptual loss, and the reconstruction callback
+shows them with `channel_groups: [[0, 1, 2], [3]]`.
+
+```bash
+spherinator fit \
+  -c experiments/illustris_star_gas.yaml
+```
+
+The dataset is private; log in with `hf auth login` or set `HF_TOKEN` first. Export the model to
+ONNX with `input_shape=(1, 4, 128, 128)`.
 
 ## Exporting to ONNX
 

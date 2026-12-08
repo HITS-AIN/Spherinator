@@ -7,7 +7,7 @@ import pytest
 import torch
 from datasets import Image
 from PIL import Image as PILImage
-from spherinator.data import DataModule
+from spherinator.data import ConcatChannels, DataModule
 
 
 def _parquet_file(tmp_path, size=20):
@@ -74,13 +74,21 @@ def test_shape_metadata_is_applied_for_every_path_form(tmp_path, path, rows):
     assert next(iter(data.train_dataloader())).shape == (5, 1, 12)
 
 
-def _image_parquet(path, shape=(8, 6), large=False, rows=4):
-    """Parquet file without HF metadata: PNG images as ``{bytes, path}`` structs in ``image`` and ``other``."""
+def _image_parquet(path, shape=(8, 6), large=False, rows=4, other_shape=None):
+    """Parquet file without HF metadata: PNG images as ``{bytes, path}`` structs in ``image`` and ``other``.
+
+    ``other`` holds the same images as ``image``, or different ones of ``other_shape`` if given.
+    """
     if large:
         struct_type = pa.struct([("bytes", pa.large_binary()), ("path", pa.large_string())])
     else:
         struct_type = pa.struct([("bytes", pa.binary()), ("path", pa.string())])
     images = [np.random.randint(0, 256, size=shape, dtype=np.uint8) for _ in range(rows)]
+    others = (
+        images
+        if other_shape is None
+        else [np.random.randint(0, 256, size=other_shape, dtype=np.uint8) for _ in range(rows)]
+    )
 
     def png(array):
         buffer = io.BytesIO()
@@ -90,7 +98,7 @@ def _image_parquet(path, shape=(8, 6), large=False, rows=4):
     table = pa.table(
         {
             "image": pa.array([png(image) for image in images], type=struct_type),
-            "other": pa.array([png(image) for image in images], type=struct_type),
+            "other": pa.array([png(image) for image in others], type=struct_type),
         }
     )
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -136,6 +144,35 @@ def test_unrequested_struct_column_is_not_decoded(tmp_path):
     features = data._train_ds.dataset.features
     assert isinstance(features["image"], Image)
     assert isinstance(features["other"], dict)
+
+
+def test_sample_transform_stacks_image_columns(tmp_path):
+    _image_parquet(tmp_path / "images.parquet", shape=(8, 6, 3), other_shape=(8, 6))
+
+    def data_module(**kwargs):
+        data = DataModule(
+            str(tmp_path / "images.parquet"),
+            columns=["image", "other"],
+            validation_size=0.0,
+            test_size=0.0,
+            shuffle=False,
+            batch_size=2,
+            **kwargs,
+        )
+        data.setup("fit")
+        return data
+
+    stacked = data_module(sample_transform=ConcatChannels())
+    separate = data_module()
+
+    batch = next(iter(stacked.train_dataloader()))
+    assert isinstance(batch, torch.Tensor)
+    assert batch.shape == (2, 4, 8, 6)
+
+    rgb, gray = separate._train_ds[0]
+    assert rgb.shape == (3, 8, 6)
+    assert gray.shape == (1, 8, 6)
+    torch.testing.assert_close(stacked._train_ds[0], torch.cat([rgb, gray]))
 
 
 @pytest.mark.parametrize(
