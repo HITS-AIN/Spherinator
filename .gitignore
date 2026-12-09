@@ -7,6 +7,10 @@ __pycache__
 *.parquet
 *.pt
 *.sarif
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
 /build/
 /data/
 config.yaml
