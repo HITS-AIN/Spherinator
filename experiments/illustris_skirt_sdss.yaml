@@ -38,7 +38,7 @@ model:
 data:
   class_path: spherinator.data.DataModule
   init_args:
-    path: HITS-AIN/Illustris_TNG_SKIRT_SDSS
+    path: HITS-AIN/IllustrisTNG_SKIRT_SDSS
     columns:
       - image
     return_dict: False

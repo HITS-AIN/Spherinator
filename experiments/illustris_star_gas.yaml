@@ -54,7 +54,7 @@ model:
 data:
   class_path: spherinator.data.DataModule
   init_args:
-    path: bernddoser/IllustrisTNG_pynbody_render
+    path: HITS-AIN/IllustrisTNG_pynbody
     columns:
       - name: star_plot_faceon
         transform:
