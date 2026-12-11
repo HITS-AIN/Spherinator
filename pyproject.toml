@@ -43,6 +43,7 @@ dev = [
     "nbformat>=5.10.4",
     "pre-commit>=4.6",
     "pytest >=8.3",
+    "pytest-cov >=7.0",
     "pytest-timeout >=2.0",
     "ruff >=0.11",
     "spdx3-validate>=0.0.7",
@@ -70,6 +71,16 @@ src = ["src/**/*.py", "tests/**/*.py"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10
+
+[tool.coverage.run]
+# Use source_pkgs, not source: a local ./spherinator/ checkpoint directory would otherwise be measured
+source_pkgs = ["spherinator"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
+skip_covered = true
 
 [tool.pytest]
 timeout = "300"
